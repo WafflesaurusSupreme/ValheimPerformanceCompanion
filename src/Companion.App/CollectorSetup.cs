@@ -8,6 +8,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
+using Microsoft.Win32;
 
 namespace Companion.App;
 
@@ -18,7 +19,16 @@ public static class CollectorSetup
     private const string Repository = "https://api.github.com/repos/WafflesaurusSupreme/ValheimPerformanceCompanion";
     private static readonly HttpClient client = CreateClient();
     private static string Version => typeof(CollectorSetup).Assembly.GetName().Version!.ToString(3);
+    private static System.Version PackageVersion => typeof(CollectorSetup).Assembly.GetName().Version!;
+    private const string ServiceExecutable = "VpcCollectorService.exe";
+    private const string ApplicationExecutable = "ValheimPerformanceCompanion.exe";
+    private const uint Stopped = 1, StopPending = 3, Running = 4;
+    private static string ProtectedRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ValheimPerformanceCompanion");
     private sealed record ReleaseAsset(string Url, string Hash);
+    private sealed record Registration(string ImagePath, string Account)
+    {
+        internal string Binary => ImagePath.Trim('"');
+    }
 
     private static HttpClient CreateClient()
     {
@@ -27,19 +37,43 @@ public static class CollectorSetup
         return http;
     }
 
-    public static bool IsInstalled()
+    public static bool IsInstalled() => ReadRegistration() is { } service
+        && MatchesInstallation(service.Binary, service.Account, AppContext.BaseDirectory) && ReadState() == Running;
+
+    private static bool MatchesInstallation(string binary, string account, string directory) =>
+        (account.Equals("LocalSystem", StringComparison.OrdinalIgnoreCase) || account.Equals(@"NT AUTHORITY\SYSTEM", StringComparison.OrdinalIgnoreCase))
+        && string.Equals(binary, Path.Combine(directory, ServiceExecutable), StringComparison.OrdinalIgnoreCase);
+
+    private static Registration? ReadRegistration()
     {
-        nint manager = OpenSCManager(null, null, 1);
-        if (manager == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-        try
+        using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Services\" + ServiceName);
+        return key is null ? null : new(key.GetValue("ImagePath") as string ?? "", key.GetValue("ObjectName") as string ?? "");
+    }
+
+    private static string CheckExistingInstallation(Registration service)
+    {
+        string? directory = Path.GetDirectoryName(Path.GetFullPath(service.Binary));
+        if (directory is null || !string.Equals(Path.GetDirectoryName(directory), ProtectedRoot, StringComparison.OrdinalIgnoreCase)
+            || service.Binary.Contains('"') || !MatchesInstallation(service.Binary, service.Account, directory))
+            throw new InvalidDataException("The registered collector is outside the expected protected installation. Repair its registration first.");
+        ValidateProtected(directory);
+        return directory;
+    }
+
+    private static System.Version CheckPairVersion(string directory)
+    {
+        var service = ReadVersion(ServiceExecutable);
+        if (ReadVersion(ApplicationExecutable) != service) throw new InvalidDataException("The collector and desktop versions differ.");
+        return service;
+
+        System.Version ReadVersion(string name)
         {
-            nint service = OpenService(manager, ServiceName, 4);
-            if (service != 0) { CloseServiceHandle(service); return true; }
-            int error = Marshal.GetLastWin32Error();
-            if (error == 1060) return false;
-            throw new Win32Exception(error);
+            var file = new FileInfo(Path.Combine(directory, name));
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0
+                || !System.Version.TryParse(FileVersionInfo.GetVersionInfo(file.FullName).FileVersion, out var version))
+                throw new InvalidDataException("A collector installation file has missing or invalid version metadata.");
+            return version;
         }
-        finally { CloseServiceHandle(manager); }
     }
 
     public static async Task CheckAtStartupAsync(Action<bool> showState, Func<Task> setup, Func<bool>? detect = null)
@@ -83,6 +117,15 @@ public static class CollectorSetup
 
     public static async Task<string> DownloadAndInstallAsync(IProgress<string> progress, CancellationToken cancellation = default)
     {
+        if (ReadRegistration() is { } existing)
+        {
+            string installed = CheckExistingInstallation(existing);
+            if (CheckPairVersion(installed) >= PackageVersion)
+            {
+                if (ReadState() != Running) throw new IOException("Start the installed Windows collector service before recording.");
+                return Path.Combine(installed, ApplicationExecutable);
+            }
+        }
         progress.Report("Finding the matching collector download…");
         ReleaseAsset asset = await GetAssetAsync(cancellation);
         string setupId = Guid.NewGuid().ToString("N");
@@ -133,9 +176,9 @@ public static class CollectorSetup
         if (!hash.Equals(expected, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Collector download failed SHA-256 verification. Setup was stopped.");
     }
 
-    private static string InstallDirectory(string setupId) => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ValheimPerformanceCompanion", Version + "-" + setupId);
+    private static string InstallDirectory(string setupId) => Path.Combine(ProtectedRoot, Version + "-" + setupId);
 
-    public static async Task<int> InstallAsync(string archive, string setupId, string userSid)
+    public static async Task<int> InstallAsync(string archive, string setupId, string userSid, string? localHash = null)
     {
         if (!Guid.TryParseExact(setupId, "N", out _)) return 1;
         string destination = InstallDirectory(setupId);
@@ -146,18 +189,24 @@ public static class CollectorSetup
             using var identity = WindowsIdentity.GetCurrent();
             if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) throw new UnauthorizedAccessException("Administrator approval is required.");
             _ = new SecurityIdentifier(userSid);
-            if (IsInstalled()) throw new IOException("The collector is already installed. Restart the companion to use it.");
-            // Re-fetch the official digest in the elevated process; never trust a caller-supplied hash.
-            ReleaseAsset asset = await GetAssetAsync(CancellationToken.None);
+            // The remote entry point re-fetches official release metadata after elevation.
+            // Explicit offline installation uses the digest supplied by the administrator.
+            string expectedHash = localHash ?? (await GetAssetAsync(CancellationToken.None)).Hash;
+            if (expectedHash.Length != 64 || !expectedHash.All(Uri.IsHexDigit))
+                throw new InvalidDataException("Collector installation requires a valid SHA-256 digest.");
             await using var locked = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (locked.Length > 256L * 1024 * 1024) throw new InvalidDataException("Collector download exceeds 256 MB.");
             string hash = Convert.ToHexString(await SHA256.HashDataAsync(locked));
-            if (!hash.Equals(asset.Hash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Release SHA-256 verification failed.");
+            if (!hash.Equals(expectedHash, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Release SHA-256 verification failed.");
             locked.Position = 0;
-            string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ValheimPerformanceCompanion");
             ValidateProtected(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
-            if (Directory.Exists(root)) ValidateProtected(root); else CreateProtected(root);
+            if (Directory.Exists(ProtectedRoot)) ValidateProtected(ProtectedRoot); else CreateProtected(ProtectedRoot);
+            using var installLock = new FileStream(Path.Combine(ProtectedRoot, "collector-setup.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             if (Directory.Exists(destination)) throw new IOException("Collector setup destination already exists.");
+            Registration? previous = ReadRegistration();
+            string? oldDirectory = previous is null ? null : CheckExistingInstallation(previous);
+            if (oldDirectory is not null && CheckPairVersion(oldDirectory) >= PackageVersion)
+                throw new IOException("A matching or newer collector is already installed. Use its companion application.");
             using var zip = new ZipArchive(locked, ZipArchiveMode.Read, true);
             ValidateArchive(zip, destination);
             CreateProtected(destination);
@@ -172,23 +221,42 @@ public static class CollectorSetup
                 await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
                 await input.CopyToAsync(output);
             }
-            await File.WriteAllTextAsync(Path.Combine(destination, "collector-users.txt"), userSid + "\n");
+            var grants = new HashSet<string>(StringComparer.Ordinal) { userSid };
+            if (oldDirectory is not null && new FileInfo(Path.Combine(oldDirectory, "collector-users.txt")) is { Exists: true } oldGrants)
+            {
+                if (oldGrants.Length > 16384 || (oldGrants.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("The existing collector authorization file is invalid.");
+                foreach (string line in File.ReadLines(oldGrants.FullName))
+                    if (!string.IsNullOrWhiteSpace(line)) grants.Add(new SecurityIdentifier(line.Trim()).Value);
+            }
+            if (grants.Sum(sid => sid.Length + 1) > 16384) throw new InvalidDataException("The collector authorization file would exceed its size limit.");
+            await File.WriteAllTextAsync(Path.Combine(destination, "collector-users.txt"), string.Join('\n', grants) + "\n");
             ProtectTree(destination);
-            application = Path.Combine(destination, "ValheimPerformanceCompanion.exe");
-            if (FileVersionInfo.GetVersionInfo(application).FileVersion != Version + ".0") throw new InvalidDataException("Downloaded application version is incorrect.");
-            await ServiceCommandAsync("create", ServiceName, "binPath=", "\"" + Path.Combine(destination, "VpcCollectorService.exe") + "\"", "start=", "auto", "obj=", "LocalSystem");
-            createdService = true;
-            await ServiceCommandAsync("start", ServiceName);
-            await Task.Delay(2000);
-            await ServiceCommandAsync("query", ServiceName);
-            if (!IsRunning()) throw new IOException("The collector service did not remain running after installation.");
+            application = Path.Combine(destination, ApplicationExecutable);
+            if (CheckPairVersion(destination) != PackageVersion) throw new InvalidDataException("Downloaded collector or desktop version is incorrect.");
+            string imagePath = "\"" + Path.Combine(destination, ServiceExecutable) + "\"";
+            if (ReadRegistration() != previous) throw new IOException("The collector registration changed during setup.");
+            if (previous is null)
+            {
+                await ServiceCommandAsync("create", ServiceName, "binPath=", imagePath, "start=", "auto", "obj=", "LocalSystem");
+                createdService = true;
+                await StartAndCheckAsync();
+            }
+            else
+            {
+                EnsureOldAppClosed(oldDirectory!);
+                uint? state = ReadState();
+                if (state is not (Stopped or Running)) throw new IOException("The collector is changing state. Try the upgrade again once it settles.");
+                await SwitchCollectorAsync(previous.ImagePath, imagePath, state == Running,
+                    StopAndWaitAsync, path => ServiceCommandAsync("config", ServiceName, "binPath=", path), StartAndCheckAsync);
+            }
         }
         catch (Exception ex)
         {
             error = ex.Message;
             if (createdService)
             {
-                try { await ServiceCommandAsync("stop", ServiceName); } catch (Exception stopError) { error += " Stop: " + stopError.Message; }
+                try { await StopAndWaitAsync(); } catch (Exception stopError) { error += " Stop: " + stopError.Message; }
                 try { await ServiceCommandAsync("delete", ServiceName); } catch (Exception removeError) { error += " Rollback: " + removeError.Message; }
             }
         }
@@ -269,15 +337,88 @@ public static class CollectorSetup
         if (process.ExitCode != 0) throw new IOException("Collector service control failed: " + details);
     }
 
-    private static bool IsRunning()
+    private static void EnsureOldAppClosed(string directory)
+    {
+        var processes = Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ApplicationExecutable));
+        try
+        {
+            foreach (var process in processes)
+                if (!process.HasExited && string.Equals(process.MainModule?.FileName, Path.Combine(directory, ApplicationExecutable), StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Close the previously installed Performance Companion before upgrading its collector.");
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    private static async Task SwitchCollectorAsync(string previous, string next, bool wasRunning,
+        Func<Task> stop, Func<string, Task> configure, Func<Task> start)
+    {
+        bool switchAttempted = false;
+        try
+        {
+            if (wasRunning) await stop();
+            switchAttempted = true;
+            await configure(next);
+            await start();
+        }
+        catch (Exception failure)
+        {
+            try
+            {
+                await stop();
+                if (switchAttempted) await configure(previous);
+                if (wasRunning) await start();
+            }
+            catch (Exception rollback)
+            {
+                throw new IOException($"Collector upgrade failed: {failure.Message} Restoring the previous service also failed: {rollback.Message}",
+                    new AggregateException(failure, rollback));
+            }
+            throw new IOException("Collector upgrade failed and the previous service was restored: " + failure.Message, failure);
+        }
+    }
+
+    private static async Task StopAndWaitAsync()
+    {
+        uint? state = ReadState();
+        if (state == Stopped) return;
+        if (state is null) throw new IOException("The collector service is missing.");
+        if (state != StopPending) await ServiceCommandAsync("stop", ServiceName);
+        await WaitForStateAsync(Stopped);
+    }
+
+    private static async Task StartAndCheckAsync()
+    {
+        await ServiceCommandAsync("start", ServiceName);
+        await WaitForStateAsync(Running);
+        await Task.Delay(2000);
+        if (ReadState() != Running) throw new IOException("The collector service did not remain running after installation.");
+    }
+
+    private static async Task WaitForStateAsync(uint expected)
+    {
+        long started = Stopwatch.GetTimestamp();
+        while (ReadState() != expected)
+        {
+            if (Stopwatch.GetElapsedTime(started) > TimeSpan.FromSeconds(40))
+                throw new IOException("The collector service did not reach its requested state.");
+            await Task.Delay(200);
+        }
+    }
+
+    private static uint? ReadState()
     {
         nint manager = OpenSCManager(null, null, 1);
         if (manager == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         try
         {
             nint service = OpenService(manager, ServiceName, 4);
-            if (service == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-            try { if (!QueryServiceStatus(service, out var status)) throw new Win32Exception(Marshal.GetLastWin32Error()); return status.State == 4; }
+            if (service == 0)
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 1060) return null;
+                throw new Win32Exception(error);
+            }
+            try { if (!QueryServiceStatus(service, out var status)) throw new Win32Exception(Marshal.GetLastWin32Error()); return status.State; }
             finally { CloseServiceHandle(service); }
         }
         finally { CloseServiceHandle(manager); }

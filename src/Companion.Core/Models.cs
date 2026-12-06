@@ -10,7 +10,10 @@ public sealed record Frame(double Seconds, double Milliseconds, DateTimeOffset U
     public double? GpuMs { get; set; }
     public string Context { get; set; } = "";
     public bool DiagnosticExcluded { get; set; }
+    public NetworkSample? Network { get; init; }
 }
+public sealed record NetworkSample(double Seconds, string Source, int Connection, double? PingMs,
+    double? PacketLossPercent, double? PeakJitterMs);
 public sealed record MethodWindow(string Name, double Start, double End, double MainMs, long Calls, int SampleEvery);
 public sealed record LogEvent(double? Seconds, string Category, string Message, int Line);
 public sealed record Finding(string Title, string Confidence, string Evidence, string NextTest, double? Seconds = null);
@@ -46,6 +49,7 @@ public sealed record Analysis(Capture Capture, AnalysisOptions Options, Metrics 
     IReadOnlyList<Finding> Findings)
 {
     public IReadOnlyList<LagSpike> DetectedSpikes { get; init; } = [];
+    public IReadOnlyList<NetworkSample> Network { get; init; } = [];
     public DiagnosticReport Diagnostics { get; set; } = new();
 }
 public sealed record LagSpike(Frame Frame, bool Large, bool Relative)

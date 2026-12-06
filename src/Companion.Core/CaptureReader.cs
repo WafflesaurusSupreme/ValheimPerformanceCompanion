@@ -68,7 +68,8 @@ public static partial class CaptureReader
             if (capture.Frames.Count == 0) capture.StartUtc = utc - TimeSpan.FromMilliseconds(elapsed.Value);
             capture.Frames.Add(new Frame(elapsed.Value / 1000, interval.Value, utc) { Index = index,
                 Focused = Flag(row, "Focused"), HasPlayer = Flag(row, "HasPlayer"), Gc0 = (int?)row.Number("Gc0"),
-                CpuMs = Positive(row.Number("CpuMainMs")), GpuMs = Positive(row.Number("GpuFrameMs")), Context = row.Text("Biome") });
+                CpuMs = Positive(row.Number("CpuMainMs")), GpuMs = Positive(row.Number("GpuFrameMs")), Context = row.Text("Biome"),
+                Network = ReadNetwork(row, elapsed.Value / 1000) });
         }
         if (capture.Frames.Count < 2) throw new InvalidDataException("The recording needs at least two valid frame timestamps.");
         if (skipped > 0) capture.Warnings.Add($"Skipped {skipped} invalid or out-of-order frame rows.");
@@ -136,6 +137,19 @@ public static partial class CaptureReader
     }
     private static bool? Flag(Dictionary<string, string> row, string name) => row.Text(name) switch { "1" => true, "0" => false, _ => null };
     private static double? Positive(double? value) => value > 0 ? value : null;
+    private static NetworkSample? ReadNetwork(Dictionary<string, string> row, double seconds)
+    {
+        string source = row.Text("NetworkSource");
+        if (source == "") return null;
+        if (source == "Offline") return new(seconds, "Offline", 0, null, null, null);
+        if (source != "Steam" || !int.TryParse(row.Text("NetworkConnection"), NumberStyles.None, CultureInfo.InvariantCulture, out int connection)
+            || connection <= 0) return new(seconds, "Unavailable", 0, null, null, null);
+
+        double? Metric(string name, double maximum) =>
+            row.Number(name) is double value && value >= 0 && value <= maximum ? value : null;
+        return new(seconds, source, connection, Metric("NetworkPingMs", int.MaxValue),
+            Metric("NetworkPacketLossPercent", 100), Metric("NetworkPeakJitterMs", int.MaxValue));
+    }
     private static void ReadDetails(Capture capture, string path, CancellationToken cancellation)
     {
         var frames = capture.Frames.ToDictionary(f => f.Index);

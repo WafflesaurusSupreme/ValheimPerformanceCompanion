@@ -26,6 +26,9 @@ public partial class MainWindow : Window
     private string SelectedTargetFile => Path.Combine(Path.GetDirectoryName(SettingsFile)!, "selected-target.json");
     private readonly List<string> extraRoots = [];
     private readonly List<Frame> live = [];
+    private readonly List<NetworkSample> liveNetwork = [];
+    private string? liveSession;
+    private long lastLiveNetworkUpdate;
     private Capture? capture;
     private Analysis? analysis;
     private string? currentCapturePath;
@@ -33,7 +36,7 @@ public partial class MainWindow : Window
     private readonly bool historyEnabled;
     private string? CaptureBaseDirectory => preferredTarget?.ProfileDirectory ?? preferredTarget?.GameDirectory;
     private bool busy, polling, closing, closeReady;
-    private string ModeName => (Mode.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Standard";
+    private string ModeName => (Mode.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Deep";
     private string SettingsFile => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ValheimPerformanceCompanion", "settings.json");
     public MainWindow(bool rendering = false, CaptureHistory? historyOverride = null)
     {
@@ -42,6 +45,8 @@ public partial class MainWindow : Window
         historyEnabled = !rendering || historyOverride is not null;
         InitializeComponent();
         Timeline.FrameSelected += SelectFrame;
+        Timeline.ViewportChanged += NetworkTimeline.SetViewport;
+        LiveChart.ViewportChanged += LiveNetworkTimeline.SetViewport;
         if (!rendering) Loaded += async (_, _) => { await RunAsync(async () => { await CheckCollectorAtStartupAsync(); if (closing) return; await RefreshAsync(); await RestoreHistoryAsync(); }); if (!closing) timer.Start(); };
         discoveryTimer.Tick += async (_, _) => await BackgroundRefreshAsync();
         timer.Tick += async (_, _) =>
@@ -169,6 +174,7 @@ public partial class MainWindow : Window
             UpdateControls();
             return;
         }
+        ResetLiveNetwork(null, null);
         StatusText.Text = "Setting up recorder · Checking the selected profile and bundled recorder…";
         if (!preview) AppLog.State("Checking recorder for the detected/selected target");
         if (observedPid.HasValue) discoveryTimer.Stop(); else discoveryTimer.Start();
@@ -227,8 +233,9 @@ public partial class MainWindow : Window
         try { Targets.ItemsSource = items; Targets.SelectedIndex = 0; }
         finally { updatingTargets = false; }
         preferredTarget = verified; SaveSelectedTarget();
-        StatusText.Text = $"Connected · PID {status.ProcessId} · Ready. Click Start capture or use perf start in the game console." + (status.LegacyRecorder ? " Legacy recorder detected; existing instrumentation may add measurement overhead. All capture modes are available." : "");
+        StatusText.Text = $"Connected · PID {status.ProcessId} · Ready. Click Start capture or use perf start in the game console." + (status.LegacyRecorder ? " Legacy recorder detected; existing instrumentation may add measurement overhead. All capture modes are available." : "") + NetworkAvailability(status);
         LiveDetail.Text = "Ready · PID " + status.ProcessId;
+        ResetLiveNetwork(status, null);
     }
     private async void LocateGame(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
@@ -259,6 +266,9 @@ public partial class MainWindow : Window
         File.WriteAllText(temporary, JsonSerializer.Serialize(extraRoots.Distinct(StringComparer.OrdinalIgnoreCase)));
         File.Move(temporary, SettingsFile, true);
     }
+    private static string NetworkAvailability(RecorderStatus? status) => status?.SupportsNetworkTelemetry == true
+        ? "" : " Network telemetry requires the updated recorder. Close Valheim so the companion can update it, then relaunch.";
+
     private async void StartCapture(object sender, RoutedEventArgs e) => await RunAsync(() => StartAsync(ModeName));
     private async Task StartAsync(string mode)
     {
@@ -268,14 +278,25 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("Connect to the selected game/profile before starting a capture.");
         if (!int.TryParse(Duration.Text, out int seconds) || seconds is < 5 or > 600) throw new ArgumentException("Choose a duration between 5 and 600 seconds.");
         StatusText.Text = mode == "Monitor" ? "Starting recorder…" : "Starting recorder and profiling collector…";
-        live.Clear(); await controller.StartAsync(mode, seconds, Scenario.Text);
-        StatusText.Text = $"Recording · {mode} · Automatic lag spike detection · console: perf stop"; UpdateControls();
+        await controller.StartAsync(mode, seconds, Scenario.Text);
+        live.Clear();
+        LiveChart.SetFrames(live);
+        ResetLiveNetwork(controller.Status, controller.Status?.SessionId);
+        StatusText.Text = $"Recording · {mode} · Automatic lag spike detection · console: perf stop." + NetworkAvailability(controller.Status); UpdateControls();
     }
     private async void StopCapture(object sender, RoutedEventArgs e) => await RunAsync(StopAsync);
     private async Task StopAsync()
     {
         StatusText.Text = "Finishing capture and CPU stack export…";
         await controller.StopAsync();
+        if (liveSession is not null)
+        {
+            liveSession = null;
+            if (controller.Status?.SupportsLiveNetworkTelemetry == true)
+                LiveNetworkStatus.Text = liveNetwork.Count > 0
+                    ? "Capture finished. See Results for the complete network timeline."
+                    : "Capture finished without a live Steam network reading.";
+        }
         if (controller.SessionDirectory is string directory) await LoadCaptureAsync(directory);
         if (controller.Diagnostics.Count > 0) StatusText.Text = string.Join(" · ", controller.Diagnostics);
         UpdateControls();
@@ -294,7 +315,7 @@ public partial class MainWindow : Window
                 case "start":
                     string mode = parts.Length > 1 ? CultureInfo.InvariantCulture.TextInfo.ToTitleCase(parts[1].ToLowerInvariant()) : ModeName;
                     if (mode is not ("Monitor" or "Standard" or "Deep")) return "Choose monitor, standard, or deep.";
-                    await StartAsync(mode); return "Capture started: " + mode + ".";
+                    await StartAsync(mode); return "Capture started: " + mode + "." + NetworkAvailability(controller.Status);
                 case "stop": await StopAsync(); return "Capture stopped. Results are ready in the companion.";
                 default: return "Use perf start, perf stop, or perf status.";
             }
@@ -312,11 +333,12 @@ public partial class MainWindow : Window
             if (status.LastError.Length > 0) StatusText.Text = status.LastError;
             LiveValue.Text = status.LastMs > 0 ? status.LastMs.ToString("F1") + " ms" : "—";
             LiveDetail.Text = status.State + $" · {status.ElapsedSeconds:F0}s · {status.Frames:N0} frames · {status.DroppedFrames} dropped";
-            if (status.State == "Recording")
+            if (status.State == "Recording" && status.SessionId == liveSession)
             {
+                UpdateLiveNetwork(status);
                 live.Add(new Frame(status.ElapsedSeconds, status.LastMs, DateTimeOffset.UtcNow));
                 if (live.Count > 90) live.RemoveAt(0);
-                LiveChart.SetFrames(live);
+                LiveChart.SetFrames(live, liveNetwork.FirstOrDefault()?.Seconds, null);
             }
             else if (controller.Active) await RunAsync(StopAsync);
         }
@@ -325,12 +347,51 @@ public partial class MainWindow : Window
             StatusText.Text = "Recorder connection: " + ex.Message;
             if (controller.Active) await RunAsync(StopAsync);
             connected = false;
+            ResetLiveNetwork(null, null);
             retryConnectionAt = DateTimeOffset.UtcNow + TargetSelection.RefreshInterval;
             StatusText.Text = "Recorder connection interrupted · Retrying in 30 seconds. Click Check now to reconnect sooner. " + ex.Message;
             AppLog.Write("Recorder polling", ex);
             UpdateControls();
         }
         finally { polling = false; }
+    }
+
+    private void ResetLiveNetwork(RecorderStatus? status, string? session)
+    {
+        liveSession = session;
+        liveNetwork.Clear();
+        lastLiveNetworkUpdate = 0;
+        LiveNetworkTimeline.SetSamples(liveNetwork);
+        LiveNetworkTimeline.Visibility = session is not null && status?.SupportsLiveNetworkTelemetry == true
+            ? Visibility.Visible : Visibility.Collapsed;
+        LiveNetworkStatus.Text = status switch
+        {
+            null => "Connect the recorder and start a capture.",
+            { SupportsLiveNetworkTelemetry: false } => "Live network readings require the updated recorder. Close Valheim to update it.",
+            _ when session is null => "Start a capture to see live network readings.",
+            _ => "Waiting for the first Steam network reading."
+        };
+    }
+
+    private void UpdateLiveNetwork(RecorderStatus status)
+    {
+        if (!status.SupportsLiveNetworkTelemetry) return;
+        double lastSeconds = liveNetwork.LastOrDefault()?.Seconds ?? -1;
+        foreach (NetworkSample sample in status.RecentNetwork ?? [])
+        {
+            if (sample.Seconds <= lastSeconds) continue;
+            liveNetwork.Add(sample);
+            lastSeconds = sample.Seconds;
+            lastLiveNetworkUpdate = Stopwatch.GetTimestamp();
+        }
+        liveNetwork.RemoveAll(sample => sample.Seconds < status.ElapsedSeconds - 90);
+        LiveNetworkTimeline.SetSamples(liveNetwork);
+        if (liveNetwork.LastOrDefault() is not { } latest || Stopwatch.GetElapsedTime(lastLiveNetworkUpdate) > TimeSpan.FromSeconds(4))
+        {
+            LiveNetworkStatus.Text = "Waiting for a Steam network reading.";
+            return;
+        }
+        LiveNetworkStatus.Text = NetworkChart.Describe(latest, includeTime: false);
     }
     private OpenFileDialog CaptureDialog()
     {
@@ -482,7 +543,14 @@ public partial class MainWindow : Window
         Average.Text = m.AverageFps.ToString("F1"); Low.Text = m.OnePercentLow.ToString("F1"); P99.Text = m.P99Ms.ToString("F1") + " ms"; LagSpikes.Text = m.LagSpikes.ToString();
         Findings.ItemsSource = analysis.Diagnostics.Issues.Count == 0 ? analysis.Findings.ToArray() : analysis.Diagnostics.Issues.Select(i => new Finding(i.Summary, i.Status,
             string.Join("\n", i.Evidence.Concat(i.Gaps)), string.Join("\n", i.NextSteps), i.Start)).ToArray(); Events.ItemsSource = capture.Events;
-        Timeline.BudgetMs = analysis.Options.BudgetMs; Timeline.Markers = capture.Events; Timeline.SetFrames(analysis.Included);
+        NetworkTimeline.SetSamples(analysis.Network);
+        NetworkPanel.Visibility = Visibility.Visible;
+        NetworkTimeline.Visibility = analysis.Network.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NetworkStatus.Text = analysis.Network.Count > 0
+            ? "Steam reports incoming loss and peak jitter. Hover for values and zoom on the frame-time graph."
+            : "No network samples in this selection.";
+        Timeline.BudgetMs = analysis.Options.BudgetMs; Timeline.Markers = capture.Events;
+        Timeline.SetFrames(analysis.Included, analysis.Network.FirstOrDefault()?.Seconds, analysis.Network.LastOrDefault()?.Seconds);
         DetectedSpikes.ItemsSource = analysis.DetectedSpikes.OrderByDescending(s => s.Frame.Milliseconds).Take(100).ToArray();
         DetectedSpikes.SelectedIndex = analysis.DetectedSpikes.Count > 0 ? 0 : -1;
         if (analysis.DetectedSpikes.Count == 0) SelectedFrame.Text = "No lag spikes detected in this selection.";
@@ -502,6 +570,7 @@ public partial class MainWindow : Window
         SelectedFrame.Text = $"{frame.Seconds:F3}s · {frame.Milliseconds:F2} ms · {(1000 / Math.Max(frame.Milliseconds, .001)):F1} interval FPS\n{frame.Context}\n" +
             $"CPU observation: {(frame.CpuMs?.ToString("F2") ?? "unavailable")} ms · GPU observation: {(frame.GpuMs?.ToString("F2") ?? "unavailable")} ms\n" +
             (methods.Length > 0 ? methods : "No method timings overlap this interval.") + "\n" + cpuText + (events.Length > 0 ? "\n" + events : "");
+        if (analysis?.Network.Count > 0) SelectedFrame.Text += "\nNetwork · " + NetworkTimeline.SelectTime(frame.Seconds);
         DiagnosticIssue? issue = analysis?.Diagnostics.Issues.FirstOrDefault(i => i.Id.StartsWith("frame-", StringComparison.Ordinal) && i.FrameIndices.Contains(frame.Index));
         if (issue is not null) SelectedFrame.Text += "\n\n" + issue.Status + "\n" + string.Join("\n", issue.Evidence) + "\n" + string.Join("\n", issue.Stacks.Take(3).Select(s => $"{s.ThreadRole} {s.ThreadId}: {s.Samples} samples\n{s.Stack}"));
     }

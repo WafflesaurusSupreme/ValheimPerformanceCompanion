@@ -36,19 +36,26 @@
        <TextBlock Text="Start recording and play normally. Lag spikes are detected automatically." Style="{StaticResource Muted}" Margin="0,8,0,12"/>
        <WrapPanel Margin="0,0,0,16"><Button x:Name="StartButton" Content="●  Start capture" Style="{StaticResource Primary}" Click="StartCapture"/><Button x:Name="StopButton" Content="Stop" Click="StopCapture" IsEnabled="False"/></WrapPanel>
        <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="16"/><ColumnDefinition Width="120"/></Grid.ColumnDefinitions>
-        <StackPanel><TextBlock Text="Capture mode" Style="{StaticResource Muted}" Margin="0,0,0,6"/><ComboBox x:Name="Mode" SelectedIndex="1"><ComboBoxItem Content="Monitor"/><ComboBoxItem Content="Standard"/><ComboBoxItem Content="Deep"/></ComboBox></StackPanel>
+        <StackPanel><TextBlock Text="Capture mode" Style="{StaticResource Muted}" Margin="0,0,0,6"/><ComboBox x:Name="Mode" SelectedIndex="2"><ComboBoxItem Content="Monitor"/><ComboBoxItem Content="Standard"/><ComboBoxItem Content="Deep"/></ComboBox></StackPanel>
         <StackPanel Grid.Column="2"><TextBlock Text="Limit · seconds" Style="{StaticResource Muted}" Margin="0,0,0,6"/><TextBox x:Name="Duration" Text="120"/></StackPanel>
        </Grid>
        <TextBlock Text="Scenario / test notes" Style="{StaticResource Muted}" Margin="0,15,0,6"/><TextBox x:Name="Scenario" Text="" ToolTip="For example: repeat the swamp route, same weather and graphics settings"/>
-       <TextBlock Text="All modes support up to 600 seconds. Standard includes PerfView and may request Windows elevation. Deep adds method probes and increases measurement overhead." Style="{StaticResource Muted}" FontSize="12" Margin="0,16,0,0"/>
+       <StackPanel Margin="0,16,0,0">
+        <TextBlock Style="{StaticResource Muted}" FontSize="12"><Run FontWeight="SemiBold" Text="Monitor"/><Run Text=" records frame timing, game logs and Steam network readings."/></TextBlock>
+        <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"><Run FontWeight="SemiBold" Text="Standard"/><Run Text=" adds CPU stack sampling through the Windows profiling collector."/></TextBlock>
+        <TextBlock Style="{StaticResource Muted}" FontSize="12" Margin="0,4,0,0"><Run FontWeight="SemiBold" Text="Deep (default)"/><Run Text=" adds method and GC timing, disk I/O and thread waits. It has the highest overhead."/></TextBlock>
+       </StackPanel>
       </StackPanel></Border>
       <Border Grid.Column="2" Style="{StaticResource Card}"><StackPanel>
        <TextBlock Text="LIVE FRAME TIME" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="Bold"/>
        <TextBlock x:Name="LiveValue" Text="—" FontSize="50" Foreground="{StaticResource AccentBrush}" Margin="0,12,0,0"/>
        <TextBlock x:Name="LiveDetail" Text="Connect the recorder to begin." Style="{StaticResource Muted}"/>
        <local:FrameChart x:Name="LiveChart" Height="75" Margin="0,12,0,0"/>
+       <TextBlock Text="LIVE STEAM NETWORK" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="Bold" Margin="0,16,0,6"/>
+       <TextBlock x:Name="LiveNetworkStatus" Text="Connect the recorder and start a capture." Style="{StaticResource Muted}"/>
+       <local:NetworkChart x:Name="LiveNetworkTimeline" Height="188" Margin="0,8,0,0" Visibility="Collapsed" AutomationProperties.Name="Live Steam ping, packet loss and peak jitter"/>
        <TextBlock Text="IN-GAME CONSOLE" Foreground="{StaticResource MutedBrush}" FontSize="11" FontWeight="Bold" Margin="0,20,0,8"/>
-       <TextBlock Text="perf start standard&#10;perf stop    ·    perf status" FontFamily="Consolas" FontSize="13" LineHeight="23"/>
+       <TextBlock Text="perf start [monitor|standard|deep]&#10;perf stop    ·    perf status" FontFamily="Consolas" FontSize="13" LineHeight="23"/>
        <TextBlock Text="Enable Valheim’s console with -console. Keep this app connected while using console controls." Style="{StaticResource Muted}" FontSize="12" Margin="0,10,0,0"/>
       </StackPanel></Border>
      </Grid>
@@ -67,6 +74,11 @@
      <Border Style="{StaticResource Card}"><StackPanel>
       <TextBlock Text="Frame-time timeline" FontWeight="SemiBold" FontSize="16"/><TextBlock Text="Teal: frames · Blue: CPU · Gold: GPU · Red ticks: GC. Unity counters can lag. Click a spike for exact timing; tall spikes are clipped. Wheel to zoom; double-click to reset." Style="{StaticResource Muted}" FontSize="12" Margin="0,5,0,8"/>
       <local:FrameChart x:Name="Timeline" Height="190"/>
+      <StackPanel x:Name="NetworkPanel" Visibility="Collapsed" Margin="0,12,0,0">
+       <TextBlock Text="Steam network timeline" FontWeight="SemiBold" FontSize="16"/>
+       <TextBlock x:Name="NetworkStatus" Style="{StaticResource Muted}" Margin="0,5,0,8"/>
+       <local:NetworkChart x:Name="NetworkTimeline" Height="220" AutomationProperties.Name="Steam ping, packet loss and peak jitter timeline"/>
+      </StackPanel>
       <TextBlock Text="Automatically detected lag spikes · up to 100 largest" Style="{StaticResource Muted}" Margin="0,10,0,5"/>
       <ComboBox x:Name="DetectedSpikes" DisplayMemberPath="Label" SelectionChanged="DetectedSpikeChanged" MaxDropDownHeight="250"/>
       <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center"><CheckBox x:Name="ExcludeUnfocused" Content="Exclude unfocused" IsChecked="True" Click="FiltersChanged"/><CheckBox x:Name="ExcludeMenus" Content="Exclude menus" IsChecked="True" Click="FiltersChanged"/><TextBlock Text="Budget ms" VerticalAlignment="Center" Margin="8,0"/><TextBox x:Name="Budget" Text="16.67" Width="65"/><TextBlock Text="Range s" VerticalAlignment="Center" Margin="12,0,8,0"/><TextBox x:Name="RangeStart" Text="0" Width="62"/><TextBlock Text="–" VerticalAlignment="Center" Margin="5,0"/><TextBox x:Name="RangeEnd" Text="" Width="62"/><Button Content="Apply" Click="FiltersChanged" Margin="10,0,0,0" Padding="12,6"/></WrapPanel>

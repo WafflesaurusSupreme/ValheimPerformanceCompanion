@@ -19,6 +19,7 @@ public static partial class ReportExporter
             $"<small>PERFORMANCE COMPANION · LOCAL REPORT</small><h1>{E(analysis.Capture.Name)}</h1><p>Game-loop frame intervals · {m.Duration:F1}s included · {m.ExcludedFrames} frames excluded</p>" +
             $"<div class='cards'><div class='card'>Average FPS<div class='value'>{m.AverageFps:F1}</div></div><div class='card'>1% low<div class='value'>{m.OnePercentLow:F1}</div></div><div class='card'>P99 frame time<div class='value'>{m.P99Ms:F2} ms</div></div><div class='card'>Large lag spikes<div class='value'>{m.LagSpikes}</div></div></div>" +
             $"<svg viewBox='0 0 900 160' preserveAspectRatio='none'><polyline points='{graph}' fill='none' stroke='#6ee7c7' stroke-width='1.5'/></svg><p>Graph preserves maximum frame time per bucket; high spikes are clipped for readability.</p>" +
+            (analysis.Network.Count > 0 ? "<h2>Steam network timeline</h2><p>See network.csv for ping, packet loss and peak jitter at the recorded times. Empty readings indicate unavailable measurements.</p>" : "") +
             "<h2>Automatically detected lag spikes</h2><p>Up to 100 largest intervals shown; all detected intervals are included in lag-spikes.csv.</p><ul>" + string.Join("", analysis.DetectedSpikes.OrderByDescending(s => s.Frame.Milliseconds).Take(100).Select(s => "<li>" + E(s.Label) + "</li>")) + "</ul>" +
             string.Join("", analysis.Findings.Select(f => $"<article><small>{E(f.Confidence)}</small><h2>{E(f.Title)}</h2><p>{E(f.Evidence)}</p><p><b>Next test:</b> {E(f.NextTest)}</p></article>")) +
             DiagnosticExporter.Html(analysis.Diagnostics) + "<h2>Capture quality and limits</h2><ul>" + string.Join("", analysis.Capture.Warnings.Select(w => "<li>" + E(w) + "</li>")) + "</ul>" +
@@ -38,6 +39,13 @@ public static partial class ReportExporter
             Warnings = analysis.Capture.Warnings.Select(Redact) }, new JsonSerializerOptions { WriteIndented = true }));
         Write(zip, "events.csv", "Seconds,Category,Message\n" + string.Join("\n", analysis.Capture.Events.Select(e =>
             (e.Seconds?.ToString("F4", CultureInfo.InvariantCulture) ?? "") + "," + Csv.Escape(e.Category) + "," + Csv.Escape(Redact(e.Message)))));
+        if (analysis.Network.Count > 0)
+        {
+            string Number(double? value) => value?.ToString("F6", CultureInfo.InvariantCulture) ?? "";
+            Write(zip, "network.csv", "Seconds,Source,Connection,PingMs,PacketLossPercent,PeakJitterMs\n" +
+                string.Join("\n", analysis.Network.Select(n => string.Join(",", Number(n.Seconds), Csv.Escape(n.Source),
+                    n.Connection.ToString(CultureInfo.InvariantCulture), Number(n.PingMs), Number(n.PacketLossPercent), Number(n.PeakJitterMs)))));
+        }
         if (includeRaw)
         {
             long total = 0;

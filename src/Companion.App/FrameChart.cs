@@ -10,12 +10,28 @@ public sealed class FrameChart : FrameworkElement
 {
     private IReadOnlyList<Frame> frames = [];
     private double start, end = 1;
+    private double fullStart, fullEnd = 1;
     private Frame? selected;
     public event Action<Frame>? FrameSelected;
+    public event Action<double, double>? ViewportChanged;
     public double BudgetMs { get; set; } = 16.67;
     public IReadOnlyList<LogEvent> Markers { get; set; } = [];
     public void SetFrames(IReadOnlyList<Frame> value)
-    { frames = value; start = frames.FirstOrDefault()?.Seconds ?? 0; end = Math.Max(start + .01, frames.LastOrDefault()?.Seconds ?? 1); selected = null; InvalidateVisual(); }
+        => SetFrames(value, null, null);
+    internal void SetFrames(IReadOnlyList<Frame> value, double? additionalStart, double? additionalEnd)
+    {
+        frames = value;
+        fullStart = Math.Min(frames.FirstOrDefault()?.Seconds ?? additionalStart ?? 0, additionalStart ?? double.MaxValue);
+        fullEnd = Math.Max(fullStart + .01, Math.Max(frames.LastOrDefault()?.Seconds ?? additionalEnd ?? 1, additionalEnd ?? 0));
+        selected = null;
+        SetViewport(fullStart, fullEnd);
+    }
+    private void SetViewport(double from, double to)
+    {
+        start = from; end = to;
+        ViewportChanged?.Invoke(start, end);
+        InvalidateVisual();
+    }
     public void SelectFrame(Frame frame) { selected = frame; FrameSelected?.Invoke(frame); InvalidateVisual(); }
     protected override void OnRender(DrawingContext dc)
     {
@@ -85,7 +101,7 @@ public sealed class FrameChart : FrameworkElement
         }
         foreach (LogEvent marker in Markers.Where(m => m.Category == "Marker" && m.Seconds >= start && m.Seconds <= end))
         { double x = left + (marker.Seconds!.Value - start) / (end - start) * plotWidth; dc.DrawLine(new Pen(Brushes.Goldenrod, 1), new Point(x, 8), new Point(x, plotHeight + 8)); }
-        if (selected is not null)
+        if (selected is not null && selected.Seconds >= start && selected.Seconds <= end)
         {
             double x = left + (selected.Seconds - start) / (end - start) * plotWidth;
             dc.DrawLine(new Pen(Brushes.White, 1), new Point(x, 8), new Point(x, plotHeight + 8));
@@ -96,8 +112,8 @@ public sealed class FrameChart : FrameworkElement
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         base.OnMouseLeftButtonDown(e);
+        if (e.ClickCount == 2) { SetViewport(fullStart, fullEnd); return; }
         if (frames.Count == 0) return;
-        if (e.ClickCount == 2) { start = frames[0].Seconds; end = Math.Max(start + .01, frames[^1].Seconds); InvalidateVisual(); return; }
         double at = start + Math.Clamp((e.GetPosition(this).X - 45) / Math.Max(1, ActualWidth - 53), 0, 1) * (end - start);
         double bucket = (end - start) / Math.Max(1, ActualWidth - 53);
         selected = frames.Where(f => Math.Abs(f.Seconds - at) < bucket * 2).OrderByDescending(f => f.Milliseconds).FirstOrDefault()
@@ -107,10 +123,12 @@ public sealed class FrameChart : FrameworkElement
     }
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
-        if (frames.Count == 0) return;
+        if (frames.Count == 0 && ViewportChanged is null) return;
         double anchor = start + Math.Clamp((e.GetPosition(this).X - 45) / Math.Max(1, ActualWidth - 53), 0, 1) * (end - start);
-        double span = Math.Clamp((end - start) * (e.Delta > 0 ? .65 : 1.55), .2, Math.Max(.2, frames[^1].Seconds - frames[0].Seconds));
-        start = Math.Clamp(anchor - span / 2, frames[0].Seconds, Math.Max(frames[0].Seconds, frames[^1].Seconds - span));
-        end = start + span; e.Handled = true; InvalidateVisual();
+        double fullSpan = fullEnd - fullStart;
+        double span = Math.Clamp((end - start) * (e.Delta > 0 ? .65 : 1.55), Math.Min(.2, fullSpan), fullSpan);
+        double from = Math.Clamp(anchor - span / 2, fullStart, Math.Max(fullStart, fullEnd - span));
+        SetViewport(from, from + span);
+        e.Handled = true;
     }
 }

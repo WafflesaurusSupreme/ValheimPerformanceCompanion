@@ -39,6 +39,9 @@ internal static class PreservationTests
         var old = RecorderCapabilities.Read(baseline); var next = RecorderCapabilities.Read(current); var lost = RecorderCapabilities.Read(stale);
         Assert(old.ParticleCensus && old.DisableCleanup && old.EarlyCommandValidation, "Baseline IL capabilities were not recognized.");
         Assert(next.Preserves(old) && next.ParticleCensus && next.DisableCleanup && next.EarlyCommandValidation, "Current recorder does not preserve the installed baseline.");
+        Assert(next.ParticleOwnershipApi && next.NetworkTelemetry, "The bundle must preserve runtime particle ownership and network sampling.");
+        Assert(!(next with { ParticleOwnershipApi = false }).Preserves(next)
+            && !(next with { NetworkTelemetry = false }).Preserves(next), "Setup must detect an upgrade that drops either capability.");
         Assert(!lost.ParticleCensus && !lost.DisableCleanup && !lost.EarlyCommandValidation && !lost.Preserves(old), "Feature-losing bundle was not identified.");
 
         var target = FixtureTarget("upgrade"); string bundle = Bundle("new", current);

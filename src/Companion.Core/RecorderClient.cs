@@ -22,6 +22,9 @@ public sealed class RecorderStatus
     public double ElapsedSeconds { get; set; }
     public bool LegacyRecorder { get; set; }
     public bool SupportsPreparation { get; set; }
+    public bool SupportsNetworkTelemetry { get; set; }
+    public bool SupportsLiveNetworkTelemetry { get; set; }
+    public NetworkSample[] RecentNetwork { get; set; } = [];
 }
 public static class RecorderClient
 {

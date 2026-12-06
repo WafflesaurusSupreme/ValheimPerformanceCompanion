@@ -25,7 +25,7 @@ namespace ValheimPerformanceCompanion.Recorder;
 public sealed class RecorderPlugin : BaseUnityPlugin
 {
     public const string Id = "tools.valheim.performancecompanion";
-    public const string RecorderVersion = "0.1.15";
+    public const string RecorderVersion = "0.1.18";
     private static RecorderPlugin? instance;
     private static Terminal.ConsoleCommand? ownedCommand;
     private readonly CancellationTokenSource shutdown = new CancellationTokenSource();
@@ -271,7 +271,9 @@ public sealed class RecorderPlugin : BaseUnityPlugin
         Protocol = 1, ProcessId = pid, GameDirectory = Paths.GameRootPath, BepInExRoot = Paths.BepInExRootPath,
         SessionId = lastSession, Directory = lastDirectory, State = recording != null ? (recording.Started ? "Recording" : "Prepared") : saving != null ? "Saving" : "Idle",
         Error = error, LastError = lastError, Frames = recording?.Count ?? 0, DroppedFrames = recording?.Dropped ?? 0,
-        LastMs = recording?.LastMs ?? 0, ElapsedSeconds = recording?.Elapsed ?? 0, LegacyRecorder = legacy, SupportsPreparation = true };
+        LastMs = recording?.LastMs ?? 0, ElapsedSeconds = recording?.Elapsed ?? 0, LegacyRecorder = legacy,
+        SupportsPreparation = true, SupportsNetworkTelemetry = true, SupportsLiveNetworkTelemetry = true,
+        RecentNetwork = recording?.RecentNetwork() ?? Array.Empty<NetworkReading>() };
     public sealed class StatusData
     {
         public int Protocol { get; set; } public int ProcessId { get; set; }
@@ -281,6 +283,18 @@ public sealed class RecorderPlugin : BaseUnityPlugin
         public long Frames { get; set; } public long DroppedFrames { get; set; }
         public double LastMs { get; set; } public double ElapsedSeconds { get; set; } public bool LegacyRecorder { get; set; }
         public bool SupportsPreparation { get; set; }
+        public bool SupportsNetworkTelemetry { get; set; }
+        public bool SupportsLiveNetworkTelemetry { get; set; }
+        public NetworkReading[] RecentNetwork { get; set; } = Array.Empty<NetworkReading>();
+    }
+    public sealed class NetworkReading
+    {
+        public double Seconds { get; set; }
+        public string Source { get; set; } = "";
+        public int Connection { get; set; }
+        public double? PingMs { get; set; }
+        public double? PacketLossPercent { get; set; }
+        public double? PeakJitterMs { get; set; }
     }
     internal static string Json(object value)
     {
@@ -311,6 +325,8 @@ internal sealed class Recording
     private readonly BlockingCollection<SampleData> queue = new BlockingCollection<SampleData>(8192);
     private readonly Task writer;
     private readonly DetailedTrace? details;
+    private readonly NetworkSampler network;
+    private readonly Queue<RecorderPlugin.NetworkReading> recentNetwork = new Queue<RecorderPlugin.NetworkReading>(8);
     private ProfilerRecorder cpu, gpu;
     private long previous, dropped;
     private double samplerTotalMs, samplerMaximumMs;
@@ -328,10 +344,12 @@ internal sealed class Recording
     {
         internal long Stamp; internal double Interval, Unity, Cpu, Gpu, SamplerMs;
         internal bool Focus, Player; internal int Gc, Biome;
+        internal NetworkSampler.Observation? Network;
     }
     internal Recording(string path, string sessionId, string captureMode, int duration, BepInEx.Logging.ManualLogSource logger)
     {
         directory = path; id = sessionId; mode = captureMode; Duration = duration;
+        network = new NetworkSampler(logger);
         Directory.CreateDirectory(directory);
         string inventory = string.Join("\n", Chainloader.PluginInfos.Values.Select(p => p.Metadata.GUID + "=" + p.Metadata.Version + "|" + p.Instance.GetType().Assembly.ManifestModule.ModuleVersionId).OrderBy(x => x));
         using var sha = SHA256.Create(); string fingerprint = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(inventory))).Replace("-", "");
@@ -372,12 +390,30 @@ internal sealed class Recording
         Player? player = Player.m_localPlayer;
         var sample = new SampleData { Stamp = stamp, Interval = LastMs, Unity = Time.unscaledDeltaTime * 1000,
             Focus = Application.isFocused, Player = player != null, Gc = GC.CollectionCount(0), Biome = player != null ? (int)player.GetCurrentBiome() : 0,
-            Cpu = cpu.Valid && cpu.Count > 0 ? cpu.LastValue / 1e6 : 0, Gpu = gpu.Valid && gpu.Count > 0 ? gpu.LastValue / 1e6 : 0 };
+            Cpu = cpu.Valid && cpu.Count > 0 ? cpu.LastValue / 1e6 : 0, Gpu = gpu.Valid && gpu.Count > 0 ? gpu.LastValue / 1e6 : 0,
+            Network = network.Sample(stamp) };
+        if (sample.Network is NetworkSampler.Observation observation) RememberNetworkSample(stamp, observation);
         details?.SampleFrame(Count, stamp);
         sample.SamplerMs = (Stopwatch.GetTimestamp() - stamp) * 1000.0 / Stopwatch.Frequency;
         samplerTotalMs += sample.SamplerMs; samplerMaximumMs = Math.Max(samplerMaximumMs, sample.SamplerMs);
         if (!queue.TryAdd(sample)) Interlocked.Increment(ref dropped);
         Count++;
+    }
+    internal RecorderPlugin.NetworkReading[] RecentNetwork() => recentNetwork.ToArray();
+
+    private void RememberNetworkSample(long stamp, NetworkSampler.Observation observation)
+    {
+        // Overlap successive status replies so a slow desktop poll can recover recent observations.
+        if (recentNetwork.Count == 8) recentNetwork.Dequeue();
+        recentNetwork.Enqueue(new RecorderPlugin.NetworkReading
+        {
+            Seconds = (stamp - start) / (double)Stopwatch.Frequency,
+            Source = observation.Source,
+            Connection = observation.Connection,
+            PingMs = observation.Ping,
+            PacketLossPercent = observation.Loss,
+            PeakJitterMs = observation.Jitter
+        });
     }
     internal void EndOnGameThread()
     {
@@ -401,14 +437,16 @@ internal sealed class Recording
         try
         {
             using var output = new StreamWriter(new FileStream(Path.Combine(directory, "frames.csv"), FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false));
-            output.WriteLine("UtcTimestamp,ElapsedMs,FrameIntervalMs,UnityUnscaledDeltaMs,Fps,Focused,HasPlayer,Gc0,Biome,CpuMainMs,GpuFrameMs,RecorderSampleMs");
+            output.WriteLine("UtcTimestamp,ElapsedMs,FrameIntervalMs,UnityUnscaledDeltaMs,Fps,Focused,HasPlayer,Gc0,Biome,CpuMainMs,GpuFrameMs,RecorderSampleMs,NetworkSource,NetworkConnection,NetworkPingMs,NetworkPacketLossPercent,NetworkPeakJitterMs");
             WriteConfigurationFingerprint();
             long flush = Stopwatch.GetTimestamp();
             foreach (SampleData s in queue.GetConsumingEnumerable())
             {
                 double elapsed = (s.Stamp - start) * 1000.0 / Stopwatch.Frequency;
                 output.WriteLine(string.Join(",", utc.AddMilliseconds(elapsed).ToString("O"), N(elapsed), N(s.Interval), N(s.Unity), N(s.Interval > 0 ? 1000 / s.Interval : 0),
-                    s.Focus ? "1" : "0", s.Player ? "1" : "0", s.Gc.ToString(CultureInfo.InvariantCulture), s.Biome.ToString(CultureInfo.InvariantCulture), s.Cpu > 0 ? N(s.Cpu) : "", s.Gpu > 0 ? N(s.Gpu) : "", N(s.SamplerMs)));
+                    s.Focus ? "1" : "0", s.Player ? "1" : "0", s.Gc.ToString(CultureInfo.InvariantCulture), s.Biome.ToString(CultureInfo.InvariantCulture), s.Cpu > 0 ? N(s.Cpu) : "", s.Gpu > 0 ? N(s.Gpu) : "", N(s.SamplerMs))
+                    + (s.Network is { } n ? string.Join(",", "", n.Source, n.Connection.ToString(CultureInfo.InvariantCulture),
+                        n.Ping is double ping ? N(ping) : "", n.Loss is double loss ? N(loss) : "", n.Jitter is double jitter ? N(jitter) : "") : ",,,,,"));
                 if (Stopwatch.GetTimestamp() - flush >= Stopwatch.Frequency) { output.Flush(); flush = Stopwatch.GetTimestamp(); }
             }
         }

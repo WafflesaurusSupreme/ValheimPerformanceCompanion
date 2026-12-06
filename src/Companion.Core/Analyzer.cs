@@ -59,7 +59,9 @@ public static class Analyzer
         if (gpuCount > 10) findings.Add(new("GPU timing repeatedly exceeds the budget", "Associated", $"{gpuCount} available GPU timing observations exceed {options.BudgetMs:F2} ms. Unity timing can lag the recorded interval.", "Repeat with lower render resolution while holding the route and other settings constant."));
         if (metrics.LagSpikes > 0 && findings.All(f => f.Seconds is null)) findings.Add(new("Lag spikes measured; cause unresolved", "Observed", $"{metrics.LagSpikes} frames exceeded {Math.Max(50, options.BudgetMs * 3):F1} ms. The available evidence does not establish a cause.", "Repeat the scenario with a Deep capture to collect more evidence automatically."));
         if (metrics.LagSpikes == 0 && included.Length > 0) findings.Add(new("No large lag spikes in the selected interval", "Observed", $"No frame exceeded {Math.Max(50, options.BudgetMs * 3):F1} ms; {relative} relative spikes were detected. Smaller pacing problems may still be perceptible.", "Inspect automatically detected relative lag spikes or select a tighter time range."));
-        var analysis = new Analysis(capture, options, metrics, included, findings) { DetectedSpikes = detected };
+        var network = capture.Frames.Where(f => f.Seconds >= options.StartSeconds && f.Seconds <= options.EndSeconds)
+            .Select(f => f.Network).OfType<NetworkSample>().ToArray();
+        var analysis = new Analysis(capture, options, metrics, included, findings) { DetectedSpikes = detected, Network = network };
         analysis.Diagnostics = DiagnosticAnalyzer.Build(analysis);
         return analysis;
     }

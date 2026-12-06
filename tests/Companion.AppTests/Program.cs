@@ -32,6 +32,13 @@ internal static class Program
             try
             {
                 string root = Path.GetFullPath(args[0]); Directory.CreateDirectory(root);
+                if (args.Length > 1 && args[1] == "--network-timeline")
+                {
+                    await NetworkTimelineTests.RunAsync(root);
+                    app.Shutdown(0);
+                    return;
+                }
+                if (args.Length == 1) await NetworkTimelineTests.RunAsync(Path.Combine(root, "network-timeline"));
                 if (args.Length > 1 && args[1] == "--collector-setup")
                 { await CollectorSetupTests.RunAsync(root); app.Shutdown(0); return; }
                 if (args.Length > 1 && args[1] == "--compare-library")
@@ -132,6 +139,8 @@ internal static class Program
                                 GameDirectory = root, BepInExRoot = target.BepInExRoot, State = "Idle", SupportsPreparation = true }));
                         });
                         await (Task)prepare.Invoke(window, [running])!;
+                        if (!((TextBlock)window.FindName("StatusText")).Text.Contains("Network telemetry requires the updated recorder", StringComparison.Ordinal))
+                            throw new Exception("The desktop did not identify the older loaded recorder before starting a capture.");
                         await reply;
                         if (!((Button)window.FindName("StartButton")).IsEnabled
                             || !((TextBlock)window.FindName("StatusText")).Text.StartsWith("Connected", StringComparison.Ordinal))

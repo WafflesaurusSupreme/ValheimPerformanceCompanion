@@ -9,9 +9,16 @@ namespace Companion.Core;
 
 public sealed record RecorderCapabilities(Version Version, string SHA256, bool ParticleCensus, bool DisableCleanup, bool EarlyCommandValidation)
 {
+    public bool ParticleOwnershipApi { get; init; }
+    public bool NetworkTelemetry { get; init; }
+    public bool LiveNetworkTelemetry { get; init; }
+
     public bool Preserves(RecorderCapabilities installed) => Version >= installed.Version
         && (!installed.ParticleCensus || ParticleCensus) && (!installed.DisableCleanup || DisableCleanup)
-        && (!installed.EarlyCommandValidation || EarlyCommandValidation);
+        && (!installed.EarlyCommandValidation || EarlyCommandValidation)
+        && (!installed.ParticleOwnershipApi || ParticleOwnershipApi)
+        && (!installed.NetworkTelemetry || NetworkTelemetry)
+        && (!installed.LiveNetworkTelemetry || LiveNetworkTelemetry);
 
     public static RecorderCapabilities Read(string path)
     {
@@ -34,7 +41,12 @@ public sealed record RecorderCapabilities(Version Version, string SHA256, bool P
         bool disable = Calls("RecorderPlugin", "OnDisable", "RecorderPlugin", "Stop");
         bool early = types.Where(type => type.Key.StartsWith(prefix + "RecorderPlugin+<ServerLoop>", StringComparison.Ordinal))
             .Any(type => MethodCalls(type.Key[prefix.Length..], "MoveNext").Any(call => call.Type == prefix + "RecorderPlugin" && call.Method == "IsSupportedRecorderOperation"));
-        return new(metadata.GetAssemblyDefinition().Version, hash, census, disable, early);
+        return new(metadata.GetAssemblyDefinition().Version, hash, census, disable, early)
+        {
+            ParticleOwnershipApi = census && Calls("ParticleCensus", ".ctor", "ParticleCensus", "OwnershipApiAdmitted"),
+            NetworkTelemetry = Calls("Recording", "Sample", "NetworkSampler", "Sample"),
+            LiveNetworkTelemetry = Calls("Recording", "Sample", "Recording", "RememberNetworkSample")
+        };
 
         string Name(TypeDefinitionHandle handle)
         {

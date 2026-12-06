@@ -100,6 +100,35 @@ Test("Aligned CPU evidence remains an association, not a causal claim", () =>
 { var c = Make(100); for (int i = 0; i < 4; i++) c.CpuSamples.Add(new(.02 + i * .002, 1, "world!Generate", "world!Generate")); var a = Analyzer.Analyze(c, new()); Check(a.Findings.Any(f => f.Title == "CPU samples overlap a slow interval" && f.Confidence == "Associated"), "CPU correlation"); });
 Test("Structured CPU observations import and preserve timing", () =>
 { string folder = Fixture("cpu-import", csv); File.WriteAllText(Path.Combine(folder, "cpu-samples.csv"), "Seconds,ThreadId,Leaf,Stack\n0.012,55,\"module!method\",\"module!method ← caller\"\n"); var c = CaptureReader.Read(folder); Check(c.CpuSamples.Single().Seconds == .012 && c.CpuSamples.Single().ThreadId == 55, "CPU CSV schema"); });
+Test("Steam network data shares capture time and preserves gaps, zeroes and legacy imports", () =>
+{
+    const string networkColumns = "UtcTimestamp,ElapsedMs,FrameIntervalMs,HasPlayer,NetworkSource,NetworkConnection,NetworkPingMs,NetworkPacketLossPercent,NetworkPeakJitterMs\n";
+    string folder = Fixture("steam-network", networkColumns
+        + "2026-09-27T12:00:00Z,0,0,1,Steam,1,24,0,0\n"
+        + "2026-09-27T12:00:00.020Z,20,20,1,,,,,\n"
+        + "2026-09-27T12:00:01Z,1000,20,0,Offline,0,,,\n"
+        + "2026-09-27T12:00:02Z,2000,100,1,Steam,2,153,7.25,9.81\n"
+        + "2026-09-27T12:00:03Z,3000,20,1,Steam,2,NaN,101,-1\n");
+    Capture capture = CaptureReader.Read(folder);
+    var analysis = Analyzer.Analyze(capture, new());
+    Check(capture.Frames.Count == 5 && analysis.Included.Count == 3 && analysis.DetectedSpikes.Single().Frame.Seconds == 2, "Network import changed frame analysis.");
+    Check(analysis.Network.SequenceEqual(new NetworkSample[]
+    {
+        new(0, "Steam", 1, 24, 0, 0), new(1, "Offline", 0, null, null, null),
+        new(2, "Steam", 2, 153, 7.25, 9.81), new(3, "Steam", 2, null, null, null)
+    }), "Zero, missing, invalid and reconnect observations must stay distinct.");
+    var range = Analyzer.Analyze(capture, new(StartSeconds: 1, EndSeconds: 2.5));
+    Check(range.Network.SequenceEqual(analysis.Network.Skip(1).Take(2)), "The network timeline must follow the selected time range.");
+    string destination = Path.Combine(output, "steam-network.zip");
+    ReportExporter.Export(range, destination, false);
+    using var zip = ZipFile.OpenRead(destination);
+    using var report = new StreamReader(zip.GetEntry("network.csv")!.Open());
+    string network = report.ReadToEnd();
+    Check(network.Contains("1.000000,\"Offline\",0,,,", StringComparison.Ordinal)
+        && network.Contains("2.000000,\"Steam\",2,153.000000,7.250000,9.810000", StringComparison.Ordinal)
+        && !network.Contains("raw/", StringComparison.Ordinal), "Redacted exports must preserve filtered readings and gaps.");
+    Check(Analyzer.Analyze(CaptureReader.Read(Fixture("legacy-no-network", csv)), new()).Network.Count == 0, "Legacy frames must open without invented observations.");
+});
 Test("Steam library discovery supports escaped paths and old format", () =>
 { string[] roots = Discovery.SteamLibraries("\"path\" \"D:\\\\SteamLibrary\"\n\"1\" \"E:\\\\Games\"").ToArray(); Check(roots.SequenceEqual(new[] { @"D:\SteamLibrary", @"E:\Games" }), "VDF libraries"); });
 Test("Active profile from Doorstop arguments with spaces and Unicode", () =>

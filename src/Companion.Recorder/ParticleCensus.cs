@@ -353,9 +353,20 @@ internal sealed class ParticleCensus : IDisposable
 	internal ParticleCensus(bool allocationsAvailable)
 	{
 		this.allocationsAvailable = allocationsAvailable;
-		apiAdmitted = typeof(Character).Assembly.ManifestModule.ModuleVersionId.ToString() == "7ac23c58-e834-4776-b9c1-ae8a703440f1" && typeof(UnityEngine.Object).Assembly.ManifestModule.ModuleVersionId.ToString() == "ae1a76aa-edb9-41e4-918d-03433c7d36d1" && typeof(ParticleSystem).Assembly.ManifestModule.ModuleVersionId.ToString() == "6056054a-642d-4b26-b408-6631249d2a8e" && Application.unityVersion == "6000.0.75f1" && EnvParticles != null && EnvObject != null && Water != null && Slide != null && Flying != null;
+		apiAdmitted = OwnershipApiAdmitted();
 		SceneManager.sceneUnloaded += SceneUnloaded;
 		SceneManager.activeSceneChanged += ActiveSceneChanged;
+	}
+
+	private static bool OwnershipApiAdmitted()
+	{
+		// Check the required fields and their defining modules. Record build identifiers as diagnostics.
+		return typeof(EnvMan).Assembly.GetName().Name == "assembly_valheim"
+			&& typeof(Character).Assembly.GetName().Name == "assembly_valheim"
+			&& typeof(GameObject).Assembly.GetName().Name == "UnityEngine.CoreModule"
+			&& typeof(ParticleSystem).Assembly.GetName().Name == "UnityEngine.ParticleSystemModule"
+			&& EnvParticles != null && EnvObject != null
+			&& Water != null && Slide != null && Flying != null;
 	}
 
 	internal void Begin(long ticks)

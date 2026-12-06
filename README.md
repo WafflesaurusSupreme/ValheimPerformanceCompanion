@@ -1,8 +1,12 @@
-# Valheim Performance Companion 0.1.15 installation candidate
+# Valheim Performance Companion 0.1.18
 
 A Windows x64 WPF companion with a standalone BepInEx recorder, PerfView capture, offline interpretation, comparison and report export. Data stays on your computer unless you export and share it yourself.
 
-0.1.15 restores the preserved particle census, diagnostic/crypt exclusion masks, raw diagnostic export, disable-time cleanup and early invalid-command rejection. Recorder setup rejects capability loss, older/equal differing revisions and stale preimages, and writes exact hash/backup transaction receipts. 0.1.13 checks for the collector service at startup. When it is missing, an on-screen explanation describes PerfView, system profiling permissions, privacy and the Monitor/offline fallback. The app automatically downloads the matching official GitHub release, verifies its SHA-256 identity and requests one administrator approval to install recording support. After setup, it opens the protected installed copy. Existing collectors do not display the setup explanation or trigger a download. The Compare recording table and previous-capture folder defaults from 0.1.12 are retained.
+While a capture runs, the **Record** tab shows live Steam ping, incoming packet loss and Steam-reported peak jitter on the frame-time clock. A reported zero is plotted at zero. An unavailable jitter value stays blank in the graph. The recorder shares the same observations with Record and Results.
+
+Version 0.1.17 adds the Steam network timeline and makes Deep the default. If setup finds an older collector, close the old companion window. Setup stages the matching desktop and service in a new protected folder before switching the service. If the replacement fails to start, setup restores the prior service registration and run state. A loaded older recorder can still make compatible captures. The status warns when that recorder cannot include network readings and asks you to close Valheim for the recorder update.
+
+0.1.15 restored the preserved particle census, diagnostic/crypt exclusion masks, raw diagnostic export, disable-time cleanup and early invalid-command rejection. Recorder setup rejects capability loss, older/equal differing revisions and stale preimages, and writes exact hash/backup transaction receipts. The app checks for a matching running collector at startup. Setup explains PerfView, system profiling permissions, privacy and the Monitor/offline fallback. The app downloads the matching official GitHub release, verifies its SHA-256 identity and requests administrator approval to install or upgrade recording support. After setup, it opens the protected installed copy.
 
 Version 0.1.10 connects to a compatible recorder already running inside Valheim before checking recorder installation files. Read-only recorder replies remain available when Unity pauses its update loop. Native GC clock alignment from 0.1.9 is retained.
 It maps the Mono stopwatch capture anchor to the native QPC origin, preserving
@@ -19,13 +23,14 @@ trustworthy clock anchor are not silently rebased.
 2. Select your Valheim installation/profile. Steam registry entries, Steam library files, Thunderstore and r2modman profile folders are discovered automatically. Add custom locations using **Locate game** or **Add profile folder**.
 3. Recorder setup is automatic for the selected profile while Valheim is closed. Existing recorder versions are backed up outside the plugins directory. BepInEx must already exist in the selected profile. If Valheim is already running, the app first connects to its loaded recorder and verifies its actual profile; an older compatible recorder or an initially unknown profile does not force a restart. Updates are deferred until the game closes. BepInEx loads plugins during game startup, so a session started before the recorder's first installation still needs one normal relaunch after setup. The companion does not inject or hot-replace plugins in a running game.
 4. Launch Valheim through your normal mod manager. Either the companion or Valheim can start first once the recorder is installed. The app refreshes every **30 seconds** until it finds the selected profile's PID, then connects automatically. At startup, a single detected running profile takes priority over an old saved selection. An explicit selection in the current session is preserved across refreshes. It never borrows the PID of another profile. When several closed-game candidates exist and there is no previous selection, select one first. A recorder handshake verifies the running profile. With the 0.1.10 recorder, hello/status requests can use its last game-thread snapshot if Unity is not processing frames; capture changes still require the game thread. Bring Valheim forward if an older recorder or a capture-changing command is waiting for a game frame.
-5. Select Monitor, Standard or Deep and a limit from 5 to 600 seconds. Start, play normally, then stop to open the results. Lag spikes are identified automatically; no player marking is required.
+5. Deep is selected by default. Choose a capture mode and a limit from 5 to 600 seconds. Start, play normally, then stop to open the results. Lag spikes are identified automatically.
 
 The app must be running and connected for console commands. Add `-console` to Valheim's launch options and use F5:
 
 ```text
-perf start standard
+perf start
 perf start monitor
+perf start standard
 perf start deep
 perf status
 perf stop
@@ -39,9 +44,13 @@ Standard and Deep prepare the recorder and wait for PerfView readiness before st
 
 | Mode | Collection |
 | --- | --- |
-| Monitor | Every retained game-loop interval, focus/player state, GC counter, biome, available Unity CPU/GPU counters and game log. No ETW. Maximum 600 seconds. |
-| Standard | Monitor plus bounded PerfView CPU sampling. Maximum 600 seconds. |
-| Deep | Standard plus method/character probes and disk/context-switch ETW events. Maximum 600 seconds. Higher overhead. Deep per-frame details retain up to 360,000 frames; streaming frame intervals and method windows continue if that buffer fills, with a quality warning. |
+| Monitor | Game-loop intervals, focus/player state, GC counter, biome, available Unity CPU/GPU counters, game log and Steam network readings. Runs without the Windows profiling collector. |
+| Standard | Monitor plus CPU stack sampling through the Windows profiling collector. |
+| Deep (default) | Standard plus managed method and character probes, native GC timing, disk I/O, thread waits and an after-recording managed code snapshot. This mode has the highest overhead. Its detailed per-frame buffer retains up to 360,000 frames. Frame intervals and method windows continue if the buffer fills, with a quality warning. |
+
+`perf start` uses the mode selected in the desktop app. Standard and Deep require the installed Windows profiling collector.
+
+All three modes sample the client's active Steam connection to its Valheim server about once a second. The **Steam network timeline** in Results aligns round-trip ping, incoming packet-loss percentage and Steam-reported peak jitter with the frame-time graph. Hover for exact observations or select a frame spike to see the nearest network sample timestamp. Zooming the frame-time graph zooms both timelines. Network readings follow the selected time range and include gaps from disconnects or unavailable measurements. Older recordings can still be opened. A default report export includes the available measurements in `network.csv`, with no server addresses or packet contents.
 
 The live graph shows one observation per second; the saved recording contains every retained frame. Buffers and ETW file size are bounded. Frame CSVs flush approximately once per second on a background writer. A crash can lose the last unflushed frames; imports recover the valid prefix of incomplete companion recordings. Deep method details are buffered until Stop and can be lost on a game crash. Missing completion receipts, dropped samples and partial collector failures are shown as quality warnings.
 

@@ -23,6 +23,8 @@ public partial class App : Application
         }
         if (e.Args.Length == 4 && e.Args[0] == "--install-collector")
         { Shutdown(await CollectorSetup.InstallAsync(e.Args[1], e.Args[2], e.Args[3])); return; }
+        if (e.Args.Length == 5 && e.Args[0] == "--install-local-collector")
+        { Shutdown(await CollectorSetup.InstallAsync(e.Args[1], e.Args[2], e.Args[3], e.Args[4])); return; }
         if (e.Args.Length == 2 && e.Args[0] == "--collector")
         { Shutdown(await PerfViewCollector.RunHelperAsync(e.Args[1])); return; }
         if (e.Args.Length == 4 && e.Args[0] == "--check-installed-collector" && int.TryParse(e.Args[1], out int diagnosticPid))

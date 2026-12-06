@@ -21,6 +21,7 @@ internal static class CollectorSetupTests
             throw new Exception("Installed collectors must not display the setup explainer.");
         await CollectorSetup.CheckAtStartupAsync(window.ShowCollectorSetupState, Setup, () => false);
         if (downloads != 1) throw new Exception("Missing collector startup did not trigger automatic setup.");
+        await VerifyUpgradeAsync();
         string explanation = ((TextBlock)window.FindName("CollectorExplanation")).Text;
         if (((FrameworkElement)window.FindName("CollectorSetupPanel")).Visibility != Visibility.Visible
             || !new[] { "PerfView", "administrator", "other applications", "Monitor", "GitHub", "SHA-256" }.All(explanation.Contains))
@@ -72,5 +73,45 @@ internal static class CollectorSetupTests
             try { action(); } catch (InvalidDataException) { return; }
             throw new Exception("Unsafe or incomplete setup input was accepted.");
         }
+    }
+
+    private static async Task VerifyUpgradeAsync()
+    {
+        const System.Reflection.BindingFlags methods = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        string previous = Path.GetFullPath(Path.Combine("test old", "VpcCollectorService.exe"));
+        string next = Path.GetFullPath(Path.Combine("test new", "VpcCollectorService.exe"));
+        var matches = typeof(CollectorSetup).GetMethod("MatchesInstallation", methods)!;
+        string directory = Path.GetDirectoryName(next)!;
+        if (!(bool)matches.Invoke(null, [next, "LocalSystem", directory])!
+            || (bool)matches.Invoke(null, [previous, "LocalSystem", directory])!
+            || (bool)matches.Invoke(null, [next, "LocalService", directory])!)
+            throw new Exception("Setup must distinguish a matching collector from an older path or an unexpected account.");
+
+        var upgrade = typeof(CollectorSetup).GetMethod("SwitchCollectorAsync", methods)!;
+        foreach (bool wasRunning in new[] { false, true })
+        foreach (bool failStart in new[] { false, true })
+        {
+            string registered = previous;
+            bool running = wasRunning;
+            Task Stop() { running = false; return Task.CompletedTask; }
+            Task Configure(string path)
+            {
+                if (running) throw new InvalidOperationException("A running service was reconfigured.");
+                registered = path;
+                return Task.CompletedTask;
+            }
+            Task Start()
+            {
+                if (failStart && registered == next) throw new IOException("New collector rejected its payload.");
+                running = true;
+                return Task.CompletedTask;
+            }
+            bool failureReported = false;
+            try { await (Task)upgrade.Invoke(null, [previous, next, wasRunning, (Func<Task>)Stop, (Func<string, Task>)Configure, (Func<Task>)Start])!; }
+            catch (IOException ex) when (ex.Message.Contains("previous service was restored")) { failureReported = true; }
+            if (failureReported != failStart || registered != (failStart ? previous : next) || running != (!failStart || wasRunning))
+                throw new Exception("Collector upgrade did not activate the matching pair or restore the exact prior state.");
+        }
+        Console.WriteLine("PASS collector setup detects installation mismatch and restores the old path and run state after failed activation.");
     }
 }
